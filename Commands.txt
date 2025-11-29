@@ -1,0 +1,289 @@
+Virtual env - python3 -m venv venv
+Activate - source venv/bin/activate
+
+running mini_project2.py -- python3 src/mini_project2.py
+
+
+
+
+
+ORI:
+
+import sqlite3
+import datetime
+from pathlib import Path
+
+DB_PATH = Path(__file__).parent / "mini_project.db"
+DATA_PATH = Path(__file__).parent.parent /"data" / "data.csv"
+
+#Connecting to the database
+def get_connection():
+    conn = sqlite3.connect(DB_PATH)
+    return conn
+
+
+
+#Step 1
+# Extract unique regions from the data file
+def extract_unique_regions(data_path):
+    regions = set()
+
+    with open(data_path, 'r', encoding = "utf-8") as fh:   # reading the data file
+        header_line = fh.readline()                      #reads 1st line of the dataset -->OrderID,OrderDate,Region,Country,...
+        if not header_line:
+            raise ValueError("The data file is empty." + str(data_path))
+        header = [h.strip() for h in header_line.strip().split("\t")]     #splitting the header line into columns eg: ['Region', 'Country' etc]
+        header_lower = [h.lower() for h in header]
+        if "region" not in header_lower:
+            raise ValueError(f" Region column not found in the dataset. Header Columns : {header}")
+        
+        region_idx = header_lower.index("region")     #getting the index of the region column
+        for line in fh:                               # reads each row excluding the header
+            if not line.strip():
+                continue                             #skips the empty lines
+            cols = [c.strip() for c in line.strip().split("\t")]    #splitting each row into columns
+            # eg: ["1", "2020-01-01", "Asia", "India", ...]
+            if region_idx >= len(cols):
+                continue
+            region_value = cols[region_idx]
+
+            if region_value:
+                regions.add(region_value)
+        return sorted(regions)
+
+# Creating the Region Table
+def create_region_table(conn):
+    """
+    Create the Region table.
+    If a Region table already exists, drop it and recreate it.
+    """
+    create_sql = """
+    DROP TABLE IF EXISTS Region;
+    CREATE TABLE Region (
+        Region_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        Region TEXT NOT NULL UNIQUE
+    );
+        """
+    with conn:
+        cur = conn.cursor()
+        cur.executescript(create_sql)
+
+
+# Inserting regions into the Region Table
+def insert_regions(conn, regions):
+    """
+    Insert all unique regions into the Region Table
+    Uses executemany for speed and INSERT OR IGNORE to avoid duplicates.
+    """
+
+    rows = [(r,) for r in regions]
+
+    with conn:
+        cur = conn.cursor()
+        cur.executemany('INSERT OR IGNORE INTO Region (Region) VALUES (?);', rows)
+
+        cur.execute('SELECT COUNT(*) FROM Region;')
+        count = cur.fetchone()[0]
+    return count
+
+# Performing Step 1: Population of Region Table
+def step1_population_region(conn, data_path):
+    """
+    Complete Step 1:
+    1. Extract unique regions from CSV
+    2. Create Region table
+    3. Insert regions into table
+    4. Return regions and count
+    """
+
+    #1. Extract unique regions from CSV.
+    regions = extract_unique_regions(data_path)
+
+    #2. Create Region Table.
+    create_region_table(conn)
+
+    #3. Insert regions into table.
+    insert_count = insert_regions(conn, regions)
+
+    #4. Return regions and count.
+    return regions, insert_count
+
+
+
+
+#Step 2:
+def create_region_name_to_id_map(conn):
+    """
+    Step 2:
+    Create a dictionary mapping region name -> region_id
+    Example: {"Asia": 1, "Europe": 2}
+    """
+    cur = conn.cursor()
+    cur.execute('SELECT Region_id, Region FROM Region;')
+    rows = cur.fetchall()
+
+    #Build Dictionary.
+    region_map = {name : rid for rid, name in rows}
+    return region_map
+
+
+
+#Step 3:
+def extract_unique_countries(data_path):
+    """
+    Read the TSV file and return a sorted list of unique (country, region) pairs.
+    Returns list of tuples: [("India", "Asia"), ("France", "Europe"), ...]
+    """
+    pairs = set()
+
+    with open(data_path,'r', encoding = "utf-8") as fh:
+        header_line = fh.readline()
+        if not header_line:
+            raise ValueError("the data file is empty." + str(data_path))
+        header = [h.strip() for h in header_line.strip().split("\t")]
+        header_lower = [h.lower() for h in header]
+
+        if "country" not in header_lower or "region" not in header_lower:
+            raise ValueError(f"Country or Region column not found in the dataset. Header Columns : {header}")
+        
+        country_idx = header_lower.index("country")
+        region_idx = header_lower.index("region")
+        for line in fh:
+            if not line.strip():
+                continue
+            cols = [c.strip() for c in line.strip().split("\t")]
+            if country_idx >= len(cols) or region_idx >= len(cols):
+                continue
+            country_value = cols[country_idx]
+            region_value = cols[region_idx]
+
+            if country_value and region_value:
+                pairs.add((country_value,region_value))
+        return sorted(pairs, key=lambda x: (x[1].lower(),x[0].lower()))  #sort by region then country
+    
+#Creating the Country Table:
+def create_country_table(conn):
+    """
+    Create the Country Table.
+    If a Country table already exists, drop it and recreate it.
+    """
+    create_sql = """
+    DROP TABLE IF EXISTS Country;
+    CREATE TABLE Country (
+        COUNTRY_ID INTEGER PRIMARY KEY AUTOINCREMENT,
+        COUNTRY_NAME TEXT NOT NULL UNIQUE,
+        REGION_ID INTEGER NOT NULL,
+        FOREIGN KEY (REGION_ID) REFERENCES Region(Region_id)
+        );
+        """
+    with conn:
+        cur = conn.cursor()
+        cur.executescript(create_sql)
+
+#Inserting Countries into the Country Table:
+def insert_countries(conn, country_region_pairs):
+    """
+    Insert countries into Country table.
+    Return {countryName: countryID} mapping and count.
+    """
+    
+    #Regionname -> Region id map
+    cur = conn.cursor()
+    cur.execute('SELECT Region_id, Region from Region;')
+    rows =cur.fetchall()
+    region_name_to_id = {name : rid for rid, name in rows}
+    
+    insert_rows = []
+    for country, region in country_region_pairs:
+        rid = region_name_to_id.get(region)
+
+        if rid is None:                    ## make sure region exists.
+            for r_name, rv in region_name_to_id.items():  # compare r_name with regions in lower case just in case.
+                if r_name.lower() == region.lower():
+                    rid = rv
+                    break
+        if rid is None:
+            continue    # skip if region not found.
+        insert_rows.append((country, rid))
+
+    with conn:
+        cur.executemany('INSERT OR IGNORE INTO Country (COUNTRY_NAME, REGION_ID) VALUES (?, ?);', insert_rows)
+
+        cur.execute('SELECT COUNTRY_ID, COUNTRY_NAME FROM Country;')
+        country_rows = cur.fetchall()
+    country_map = {name: cid for (cid, name) in country_rows}
+    count = len(country_rows)
+    return country_map, count
+
+#region -> country mapping:
+def build_region_to_countries_map(conn):
+    """
+    regionName -> list of countryNames
+    """
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT R.Region, C.COUNTRY_NAME
+        FROM COUNTRY C
+        JOIN Region R ON C.REGION_ID = R.Region_id
+        ORDER BY R.Region COLLATE NOCASE, C.COUNTRY_NAME COLLATE NOCASE;
+        """)
+    rows = cur.fetchall()
+
+    result = {}
+    for region, country in rows:
+        result.setdefault(region, []).append(country)    #{'Asia': ['India', 'China'], 'Europe': ['France', 'Germany']}
+    return result
+
+
+def step_3_population_country(conn, data_path):
+    """
+        Orchestrator for Step 3:
+      1- extract unique countries
+      2- create Country table
+      3- insert
+      4- return countryMap, count, region->countries
+      """
+    #1. Extract unique countries
+    pairs = extract_unique_countries(data_path)
+
+    #2. Create Country Table
+    create_country_table(conn)
+
+    #3. Insert countries
+    country_map, count = insert_countries(conn, pairs)
+    #4. Build region -> countries map
+    region_country_map = build_region_to_countries_map(conn)
+
+    return country_map, count, region_country_map
+
+
+
+# Main function to test the setup
+def main():
+    print("Project about to start... Database at : ", DB_PATH)
+    print("Data File : ", DATA_PATH)
+
+    conn = get_connection()
+    try:
+        # runs entire Step 1 (extract, create table, insert).
+        regions, count = step1_population_region(conn, DATA_PATH)
+
+        print(f"Inserted {count} unique regions into the Region table.")
+        print("Regions:", regions)
+
+        # runs Step 2 to create region name to id map.
+        region_map = create_region_name_to_id_map(conn)
+        print("\nRegion --> Region ID Mapping:")
+        print(region_map)
+
+        # runs entire Step 3 (extract, create table, insert).
+        country_map, country_count, region_country_map = step_3_population_country(conn, DATA_PATH)
+        print(f"\nInserted {country_count} unique countries into the Country table.")
+        print("Sample Country --> Country ID Mapping (first 10): ", country_map)
+        print("\nRegion --> List of Countries Mapping : ", list(region_country_map.items())[:5])
+
+    finally:
+        conn.close()
+
+if __name__ == "__main__":
+    main()

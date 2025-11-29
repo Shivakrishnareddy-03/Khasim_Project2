@@ -1,0 +1,26 @@
+# Python cache
+__pycache__/
+*.pyc
+
+# Virtual environment
+venv/
+
+# VS Code settings
+.vscode/
+
+# Jupyter notebook checkpoints
+.ipynb_checkpoints/
+
+# Environment / secrets
+.env
+
+# Mac system files
+.DS_Store
+
+# SQLite temp session file (not needed)
+MiniProjectDB.session.sql
+
+# (If these files still exist, but we're anyway going to delete them.
+# Having them here is just extra safety.)
+upload_project_data.py
+init_render_db.py
